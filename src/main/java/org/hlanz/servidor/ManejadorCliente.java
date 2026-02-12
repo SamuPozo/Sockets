@@ -8,54 +8,115 @@ import java.net.Socket;
 
 class ManejadorCliente implements Runnable {
     private Socket clientSocket;
+    private String nombreCliente;
+    private PrintWriter salida;
+    private BufferedReader entrada;
+    private char respuestaActual;
+    private long tiempoRespuesta;
+    private boolean respondio;
 
     public ManejadorCliente(Socket socket) {
         this.clientSocket = socket;
+        this.respondio = false;
     }
 
     @Override
     public void run() {
-        try (
-                BufferedReader entrada = new BufferedReader(
-                        new InputStreamReader(clientSocket.getInputStream())
-                );
-                PrintWriter salida = new PrintWriter(
-                        clientSocket.getOutputStream(), true
-                )
-        ) {
-            String direccionCliente = clientSocket.getInetAddress().toString();
-            salida.println("Bienvenido al servidor. Escribe 'salir' para desconectar.");
+        try {
+            entrada = new BufferedReader(
+                    new InputStreamReader(clientSocket.getInputStream())
+            );
+            salida = new PrintWriter(
+                    clientSocket.getOutputStream(), true
+            );
 
-            String mensaje;
-            while ((mensaje = entrada.readLine()) != null) {
-                System.out.println("Cliente " + direccionCliente + ": " + mensaje);
+            // Esperar mensaje de conexión
+            String mensajeConexion = entrada.readLine();
+            if (mensajeConexion != null && mensajeConexion.startsWith("CONECTAR:")) {
+                nombreCliente = mensajeConexion.split(":", 2)[1];
+                System.out.println("Cliente conectado: " + nombreCliente +
+                        " desde " + clientSocket.getInetAddress());
 
-                if (mensaje.equalsIgnoreCase("salir")) {
-                    salida.println("Desconectando... ¡Adiós!");
-                    break;
+                // Confirmar conexión
+                salida.println("BIENVENIDA:" + nombreCliente);
+
+                // Registrar en el servidor
+                ServidorQuiz.registrarCliente(this);
+
+                // Mantener thread vivo esperando comandos del servidor
+                String mensaje;
+                while ((mensaje = entrada.readLine()) != null) {
+                    if (mensaje.startsWith("RESPUESTA:")) {
+                        procesarRespuesta(mensaje);
+                    }
                 }
-
-                // Procesar el mensaje y responder
-                String respuesta = procesarMensaje(mensaje);
-                salida.println(respuesta);
             }
-
-            System.out.println("Cliente desconectado: " + direccionCliente);
 
         } catch (IOException e) {
-            System.err.println("Error en la comunicación con el cliente: " + e.getMessage());
+            System.err.println("Error con cliente " + nombreCliente + ": " +
+                    e.getMessage());
         } finally {
-            try {
-                clientSocket.close();
-            } catch (IOException e) {
-                e.printStackTrace();
-            }
+            cerrarConexion();
         }
     }
 
-    private String procesarMensaje(String mensaje) {
-        // Aquí puedes implementar la lógica de tu servidor
-        return "Eco: " + mensaje + " [Procesado por thread: " +
-                Thread.currentThread().getName() + "]";
+    private void procesarRespuesta(String mensaje) {
+        // Formato: RESPUESTA:A
+        String[] partes = mensaje.split(":", 2);
+        if (partes.length == 2) {
+            char respuesta = partes[1].toUpperCase().charAt(0);
+            registrarRespuesta(respuesta);
+        }
+    }
+
+    public synchronized void registrarRespuesta(char respuesta) {
+        if (!respondio) {
+            this.respuestaActual = respuesta;
+            this.tiempoRespuesta = System.currentTimeMillis();
+            this.respondio = true;
+            System.out.println(nombreCliente + " respondió: " + respuesta);
+        }
+    }
+
+    public void enviarMensaje(String mensaje) {
+        if (salida != null) {
+            salida.println(mensaje);
+        }
+    }
+
+    public synchronized void resetearRespuesta() {
+        this.respondio = false;
+        this.respuestaActual = ' ';
+        this.tiempoRespuesta = 0;
+    }
+
+    public String getNombreCliente() {
+        return nombreCliente;
+    }
+
+    public synchronized char getRespuestaActual() {
+        return respuestaActual;
+    }
+
+    public synchronized long getTiempoRespuesta() {
+        return tiempoRespuesta;
+    }
+
+    public synchronized boolean haRespondido() {
+        return respondio;
+    }
+
+    private void cerrarConexion() {
+        try {
+            if (nombreCliente != null) {
+                ServidorQuiz.desconectarCliente(this);
+                System.out.println("Cliente desconectado: " + nombreCliente);
+            }
+            if (clientSocket != null && !clientSocket.isClosed()) {
+                clientSocket.close();
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
     }
 }
